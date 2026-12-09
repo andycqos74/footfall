@@ -64,8 +64,8 @@ The GitHub Actions workflow builds the image, runs the tests inside it, and push
    *Web editor* and paste `docker-compose.yml` from this repo (or choose *Repository* and
    point it at this repo).
 3. **Set the environment variables** in the stack's *Environment variables* section, at
-   least `CAMERA_SOURCE`. For a USB webcam, also uncomment the `devices` and `group_add`
-   lines in the compose file.
+   least `CAMERA_SOURCE` (see `.env.example`). For a USB webcam, also uncomment the
+   `devices` and `group_add` lines in the compose file.
 4. **Deploy**, then check the container's logs for `Camera connected`.
 5. **Open the UI** (see Access), click **Set line**, click the two ends of the line on the
    preview, and check the yellow arrow points into the ground. If it points the wrong way,
@@ -77,12 +77,88 @@ click *Update the stack* with *Re-pull image* ticked.
 To build on the server instead of using GHCR, deploy from the Git repository and swap
 `image:` for `build: .` in the compose file. The build needs about 2 GB of free disk.
 
-Quick start without Portainer:
+## Deploying with plain Docker (no Portainer)
+
+On the Ubuntu server, with Docker Engine and the compose plugin installed
+(`docker compose version` should print a version).
+
+**1. Get the files.** You only need `docker-compose.yml`, `.env.example` and, for a USB
+webcam, `docker-compose.usb.yml`. Cloning the repo is the simplest:
 
 ```bash
-CAMERA_SOURCE='rtsp://user:pass@192.168.1.50:554/stream2' docker compose up -d
-docker compose logs -f footfall      # look for "Camera connected"
+sudo mkdir -p /opt/footfall && sudo chown "$USER": /opt/footfall
+git clone https://github.com/andycqos74/footfall.git /opt/footfall
+cd /opt/footfall
 ```
+
+**2. Let Docker pull the image.** If the GHCR package is public, skip this. If it is private,
+log in once with a GitHub token that has `read:packages` (keep the token in Vaultwarden):
+
+```bash
+echo 'ghp_YOUR_TOKEN' | docker login ghcr.io -u andycqos74 --password-stdin
+docker pull ghcr.io/andycqos74/footfall-counter:latest    # check: it downloads, no "denied"
+```
+
+**3. Set the camera and options.** Put the RTSP password in `.env` rather than on the
+command line, and keep the file readable only by you:
+
+```bash
+cp .env.example .env && chmod 600 .env
+nano .env        # set CAMERA_SOURCE, and BIND_IP if you want the UI on WireGuard/LAN
+```
+
+**4. Start it.**
+
+RTSP camera:
+
+```bash
+docker compose up -d
+```
+
+USB webcam (passes `/dev/video0` through and adds the host's `video` group):
+
+```bash
+ls -l /dev/video0                              # check: the camera is there
+getent group video | cut -d: -f3               # put this number in .env as VIDEO_GID if it is not 44
+# (CAMERA_SOURCE in .env is ignored here; set USB_DEVICE if it is not /dev/video0)
+docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
+```
+
+**5. Check it.**
+
+```bash
+docker compose ps                    # STATUS shows "healthy" after about a minute
+docker compose logs -f footfall      # look for "Camera connected"; Ctrl+C to stop following
+curl -s http://127.0.0.1:8080/healthz    # {"ok":true}
+```
+
+Then open the UI (see Access below) and set the line as in step 5 of the Portainer section.
+
+**Updating** (after a push to `main` and a green GitHub Actions run):
+
+```bash
+cd /opt/footfall
+git pull                             # only needed if the compose files changed
+docker compose pull && docker compose up -d
+docker image prune -f                # remove the old image
+```
+
+(Add `-f docker-compose.yml -f docker-compose.usb.yml` to each `docker compose` command
+for a USB webcam.)
+
+**Other useful commands**
+
+```bash
+docker compose restart footfall      # e.g. after changing .env (or "up -d" to apply .env changes)
+docker compose down                  # stop; the counts in the footfall-data volume are kept
+docker compose cp footfall:/data/footfall.db ./footfall-backup.db   # back up the counts
+```
+
+It restarts on its own after a reboot or crash (`restart: unless-stopped`), and Docker must be
+enabled at boot (`sudo systemctl enable docker`).
+
+To build the image on the server instead of pulling it, in `docker-compose.yml` comment out
+`image:` and uncomment `build: .`, then run `docker compose up -d --build`.
 
 ### Access
 

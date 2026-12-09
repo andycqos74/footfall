@@ -6,3 +6,4 @@ venv/
 data/
 *.pt
 *.mp4
+.env

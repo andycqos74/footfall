@@ -1,0 +1,13 @@
+# Add-on for a USB webcam. Use it together with the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
+# The host camera (USB_DEVICE, default /dev/video0) appears as /dev/video0 in the container.
+services:
+  footfall:
+    environment:
+      CAMERA_SOURCE: /dev/video0
+    devices:
+      - ${USB_DEVICE:-/dev/video0}:/dev/video0
+    group_add:
+      # The host's "video" group id, so the non-root container user can open the camera.
+      # Check it with: getent group video | cut -d: -f3
+      - "${VIDEO_GID:-44}"
