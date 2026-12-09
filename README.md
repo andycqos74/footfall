@@ -77,9 +77,9 @@ click *Update the stack* with *Re-pull image* ticked.
 To build on the server instead of using GHCR, deploy from the Git repository and swap
 `image:` for `build: .` in the compose file. The build needs about 2 GB of free disk.
 
-## Deploying with plain Docker (no Portainer)
+## Deploying with plain Docker on Linux (no Portainer)
 
-On the Ubuntu server, with Docker Engine and the compose plugin installed
+On an Ubuntu server, with Docker Engine and the compose plugin installed
 (`docker compose version` should print a version).
 
 **1. Get the files.** You only need `docker-compose.yml`, `.env.example` and, for a USB
@@ -160,7 +160,131 @@ enabled at boot (`sudo systemctl enable docker`).
 To build the image on the server instead of pulling it, in `docker-compose.yml` comment out
 `image:` and uncomment `build: .`, then run `docker compose up -d --build`.
 
-### Access
+## Deploying on Windows (Docker Desktop)
+
+Run these in **PowerShell** on the Windows PC.
+
+**1. Install Docker Desktop** from https://www.docker.com/products/docker-desktop/ and keep
+the default *Use WSL 2* option. After it starts:
+
+```powershell
+docker version            # check: shows both Client and Server
+docker compose version    # check: prints a version
+```
+
+In Docker Desktop > *Settings > General*, tick **Start Docker Desktop when you sign in**.
+Docker Desktop only runs while a user is signed in, so for an always-on counter set the PC
+to sign in automatically after a power cut, and turn off sleep (*Settings > System > Power*).
+
+**2. Get the files** (with Git, or as a zip if Git is not installed):
+
+```powershell
+git clone https://github.com/andycqos74/footfall.git C:\footfall
+# or, without Git:
+Invoke-WebRequest https://github.com/andycqos74/footfall/archive/refs/heads/main.zip -OutFile $env:TEMP\footfall.zip
+Expand-Archive $env:TEMP\footfall.zip C:\ ; Rename-Item C:\footfall-main C:\footfall
+cd C:\footfall
+```
+
+**3. Log in to GHCR** (skip if the package is public):
+
+```powershell
+$env:GHCR_TOKEN = Read-Host "GitHub token (read:packages)"
+$env:GHCR_TOKEN | docker login ghcr.io -u andycqos74 --password-stdin
+Remove-Item Env:GHCR_TOKEN
+```
+
+**4. Set the camera and options.**
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+- RTSP camera: `CAMERA_SOURCE=rtsp://user:password@192.168.1.50:554/...` works as is; the
+  container reaches your LAN through Docker Desktop.
+- USB webcam: see *USB webcam on Windows* below; `CAMERA_SOURCE` becomes
+  `rtsp://host.docker.internal:8554/cam`.
+- `BIND_IP=127.0.0.1` means only this PC can open the UI (http://localhost:8080). To open it
+  to other PCs on the club network, see *Opening the UI on the network* below.
+
+**5. Start and check it.**
+
+```powershell
+docker compose up -d
+docker compose ps                     # STATUS shows "healthy" after about a minute
+docker compose logs -f footfall       # look for "Camera connected"; Ctrl+C to stop
+Invoke-RestMethod http://127.0.0.1:8080/healthz   # ok : True
+Start-Process http://localhost:8080
+```
+
+Do **not** use `docker-compose.usb.yml` on Windows; it is for Linux hosts only.
+
+**Updating**
+
+```powershell
+cd C:\footfall
+git pull                              # or download the zip again, keeping your .env
+docker compose pull; docker compose up -d
+docker image prune -f
+```
+
+**Backing up the counts**
+
+```powershell
+docker compose cp footfall:/data/footfall.db .\footfall-backup.db
+```
+
+### USB webcam on Windows
+
+Docker Desktop containers cannot open a Windows USB webcam directly: there is no
+`/dev/video0` inside Docker Desktop's WSL 2 VM, and usbipd-win passthrough does not
+work here without a custom WSL kernel. The reliable way is to turn the webcam into a
+local RTSP stream on Windows and point the container at it:
+
+1. Download **MediaMTX** (Windows amd64 zip) from https://github.com/bluenviron/mediamtx/releases
+   and **FFmpeg** (e.g. `winget install Gyan.FFmpeg`). Unzip MediaMTX to `C:\mediamtx`.
+2. Find the webcam's name:
+
+   ```powershell
+   ffmpeg -hide_banner -list_devices true -f dshow -i dummy
+   ```
+
+3. In `C:\mediamtx\mediamtx.yml`, at the end under `paths:`, add (use your camera's name):
+
+   ```yaml
+   paths:
+     cam:
+       runOnInit: ffmpeg -f dshow -video_size 1280x720 -framerate 15 -i video="USB Camera" -c:v libx264 -preset ultrafast -tune zerolatency -b:v 1500k -g 30 -f rtsp rtsp://localhost:$RTSP_PORT/$MTX_PATH
+       runOnInitRestart: yes
+   ```
+
+4. Run `C:\mediamtx\mediamtx.exe` (to start it at sign-in, put a shortcut to it in
+   `shell:startup`). Check the stream with `ffplay rtsp://localhost:8554/cam`.
+5. In `.env` set `CAMERA_SOURCE=rtsp://host.docker.internal:8554/cam`, then
+   `docker compose up -d`.
+
+MediaMTX's RTSP port 8554 only needs to be reachable from this PC, so don't open it in the
+Windows firewall.
+
+### Opening the UI on the network (Windows)
+
+The UI has no login, so only open it to the club's own network:
+
+1. Find the PC's LAN address: `Get-NetIPAddress -AddressFamily IPv4 | Format-Table IPAddress, InterfaceAlias`
+2. In `.env` set `BIND_IP` to that address (e.g. `192.168.1.20`) and run `docker compose up -d`.
+3. Allow it through Windows Firewall from the local subnet only (in an **admin** PowerShell):
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "Footfall counter UI" -Direction Inbound -Protocol TCP `
+     -LocalPort 8080 -RemoteAddress LocalSubnet -Profile Private,Domain -Action Allow
+   ```
+
+   If Docker Desktop pops up its own firewall prompt, allow it for **Private** networks only.
+4. Check from another PC: `http://192.168.1.20:8080`. Make sure the network is set to
+   *Private* in Windows (*Settings > Network & internet*), not Public.
+
+## Access, network and monitoring
 
 The UI has no login, and anyone who can reach it can move the line. So the compose file
 publishes port 8080 on `127.0.0.1` only. Remember that Docker port mappings bypass `ufw`,
