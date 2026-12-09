@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Footfall counter</title>
+<style>
+  :root { --bg:#111418; --panel:#1b2027; --line:#2a313b; --text:#e8ebef; --muted:#9aa4b1;
+          --accent:#ffd400; --bar:#4ea1ff; --ok:#4cc36a; --bad:#ff6b5b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 20px;
+           border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; font-weight:600; }
+  .status { font-size:13px; color:var(--muted); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  .dot.ok { background:var(--ok); }
+  main { display:grid; grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); gap:20px; padding:20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  h2 { font-size:14px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .preview { position:relative; line-height:0; background:#000; border-radius:6px; overflow:hidden; }
+  .preview img { width:100%; height:auto; display:block; user-select:none; }
+  .preview svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .preview.picking { cursor:crosshair; outline:2px solid var(--accent); }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+  button, .btn { background:#2a313b; color:var(--text); border:1px solid #3a4350; border-radius:6px;
+                 padding:7px 12px; font:inherit; cursor:pointer; text-decoration:none; }
+  button:hover, .btn:hover { background:#333b47; }
+  button.primary { background:var(--accent); color:#111; border-color:var(--accent); }
+  .hint { color:var(--muted); font-size:13px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:16px; }
+  .stat .n { font-size:40px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1.1; }
+  .stat .l { color:var(--muted); font-size:13px; }
+  .chart { display:grid; grid-template-columns:repeat(24, 1fr); gap:3px; align-items:end; height:160px;
+           border-bottom:1px solid var(--line); }
+  .chart .b { background:var(--bar); border-radius:2px 2px 0 0; min-height:1px; position:relative; }
+  .chart .b.now { background:var(--accent); }
+  .chart .b:hover::after { content:attr(data-tip); position:absolute; bottom:100%; left:50%; transform:translateX(-50%);
+           background:#000; color:#fff; padding:2px 6px; border-radius:4px; font-size:12px; white-space:nowrap; margin-bottom:4px; }
+  .axis { display:grid; grid-template-columns:repeat(24, 1fr); font-size:10px; color:var(--muted); text-align:center; margin-top:4px; }
+  form.export { display:flex; flex-wrap:wrap; gap:8px; align-items:end; }
+  label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
+  input[type=date] { background:#0e1115; color:var(--text); border:1px solid #3a4350; border-radius:6px; padding:6px 8px; font:inherit; }
+  .side > section + section { margin-top:20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Footfall counter: turnstiles</h1>
+  <div class="status"><span id="dot" class="dot"></span><span id="statusText">Connecting...</span></div>
+</header>
+<main>
+  <section>
+    <h2>Live preview</h2>
+    <div class="preview" id="preview">
+      <img id="stream" src="stream.mjpg" alt="Live camera preview">
+      <svg id="overlay" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="controls">
+      <button id="pickBtn" class="primary">Set line</button>
+      <button id="flipBtn">Flip entry side</button>
+      <button id="cancelBtn" hidden>Cancel</button>
+      <span class="hint" id="hint">The yellow arrow points to the inside. People are counted when they cross towards it.</span>
+    </div>
+  </section>
+
+  <div class="side">
+    <section>
+      <h2>Entries today <span id="dateLabel"></span></h2>
+      <div class="stats">
+        <div class="stat"><div class="n" id="today">-</div><div class="l">Today</div></div>
+        <div class="stat"><div class="n" id="lastHour">-</div><div class="l">Last 60 minutes</div></div>
+      </div>
+      <div class="chart" id="chart"></div>
+      <div class="axis" id="axis"></div>
+    </section>
+
+    <section>
+      <h2>Export CSV</h2>
+      <form class="export" id="exportForm" action="export.csv" method="get">
+        <label>From <input type="date" name="from" id="from" required></label>
+        <label>To <input type="date" name="to" id="to" required></label>
+        <button type="submit">Download</button>
+      </form>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const preview = $("preview"), img = $("stream"), svg = $("overlay");
+let picking = false, picked = [];
+
+// ---- line picking ---------------------------------------------------------
+function norm(ev) {
+  const r = img.getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)),
+          Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))];
+}
+function drawPicked(hover) {
+  const pts = hover ? picked.concat([hover]) : picked;
+  let s = "";
+  if (pts.length === 2) s += `<line x1="${pts[0][0]}" y1="${pts[0][1]}" x2="${pts[1][0]}" y2="${pts[1][1]}" stroke="#ffd400" stroke-width="0.006" stroke-dasharray="0.02 0.01"/>`;
+  for (const p of picked) s += `<circle cx="${p[0]}" cy="${p[1]}" r="0.008" fill="#ffd400"/>`;
+  svg.innerHTML = s;
+}
+function setPicking(on) {
+  picking = on; picked = [];
+  preview.classList.toggle("picking", on);
+  $("cancelBtn").hidden = !on;
+  $("pickBtn").disabled = on;
+  $("hint").textContent = on ? "Click the first end of the line, then the second." :
+    "The yellow arrow points to the inside. People are counted when they cross towards it.";
+  drawPicked();
+}
+async function saveLine(body) {
+  const r = await fetch("api/line", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) alert("Could not save the line: " + (await r.json()).error);
+}
+$("pickBtn").onclick = () => setPicking(true);
+$("cancelBtn").onclick = () => setPicking(false);
+preview.addEventListener("mousemove", ev => { if (picking && picked.length === 1) drawPicked(norm(ev)); });
+preview.addEventListener("click", async ev => {
+  if (!picking) return;
+  picked.push(norm(ev));
+  drawPicked();
+  if (picked.length === 2) {
+    const [p1, p2] = picked;
+    setPicking(false);
+    await saveLine({p1, p2});
+  }
+});
+$("flipBtn").onclick = async () => {
+  const cur = await (await fetch("api/line")).json();
+  await saveLine({flip: !cur.flip});
+};
+
+// ---- stats ----------------------------------------------------------------
+const axis = $("axis");
+for (let h = 0; h < 24; h++) axis.insertAdjacentHTML("beforeend", `<div>${h % 3 === 0 ? String(h).padStart(2, "0") : ""}</div>`);
+
+async function refreshStats() {
+  try {
+    const s = await (await fetch("api/stats")).json();
+    $("today").textContent = s.today;
+    $("lastHour").textContent = s.last_hour;
+    $("dateLabel").textContent = "(" + s.date + ")";
+    const max = Math.max(1, ...s.hourly);
+    const nowHour = s.hour;
+    $("chart").innerHTML = s.hourly.map((n, h) =>
+      `<div class="b${h === nowHour ? " now" : ""}" style="height:${(n / max) * 100}%" data-tip="${String(h).padStart(2,"0")}:00  ${n}"></div>`).join("");
+    if (!$("from").value) { $("from").value = s.date; $("to").value = s.date; }
+  } catch (e) { /* server restarting; try again next tick */ }
+}
+async function refreshStatus() {
+  try {
+    const s = await (await fetch("api/status")).json();
+    $("dot").classList.toggle("ok", s.camera_connected);
+    $("statusText").textContent = s.camera_connected
+      ? `Camera online${s.camera_fps ? ", " + s.camera_fps + " fps" : ""}, detecting ${s.processing_fps} fps`
+      : `Camera offline${s.camera_error ? ": " + s.camera_error : ""} (retrying)`;
+  } catch (e) { $("dot").classList.remove("ok"); $("statusText").textContent = "Server unreachable"; }
+}
+// If the preview stream breaks (e.g. server restart), reconnect it.
+img.onerror = () => setTimeout(() => { img.src = "stream.mjpg?t=" + Date.now(); }, 2000);
+
+refreshStats(); refreshStatus();
+setInterval(refreshStats, 5000);
+setInterval(refreshStatus, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+# Footfall counter for the turnstile area.
+# Portainer: Stacks > Add stack > paste this file (or point it at the Git repo), then set the
+# environment variables below in the stack's "Environment variables" section.
+services:
+  footfall:
+    image: ghcr.io/andycqos74/footfall-counter:latest
+    # To build on the server instead of pulling from GHCR, comment out "image" and uncomment:
+    # build: .
+    container_name: footfall-counter
+    restart: unless-stopped
+    environment:
+      # RTSP camera, e.g. rtsp://user:pass@192.168.1.50:554/Streaming/Channels/102
+      # USB webcam: /dev/video0 (and uncomment "devices" below)
+      CAMERA_SOURCE: ${CAMERA_SOURCE:-/dev/video0}
+      CONF: ${CONF:-0.35}             # detection confidence, 0..1
+      FRAME_STRIDE: ${FRAME_STRIDE:-1} # process every Nth camera frame (raise to save CPU)
+      ANCHOR: ${ANCHOR:-bottom}        # bottom = side-on camera, center = overhead camera
+      TZ: ${TZ:-Europe/London}
+    ports:
+      # The UI has no login. By default it is only reachable from the server itself
+      # (use an SSH tunnel, WireGuard or a Cloudflare Tunnel with Access in front of it).
+      # Set BIND_IP to your WireGuard/LAN address to open it there. Docker ports bypass ufw.
+      - "${BIND_IP:-127.0.0.1}:8080:8080"
+    volumes:
+      - footfall-data:/data
+    # USB webcam only: pass the device through and let the container user read it.
+    # devices:
+    #   - /dev/video0:/dev/video0
+    # group_add:
+    #   - video
+    networks:
+      - footfall-egress
+    # CPU guard so a busy matchday cannot starve other stacks on the server.
+    cpus: ${CPU_LIMIT:-2.0}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  footfall-data:
+
+networks:
+  # Needs outbound access to reach the camera, so this is a normal (non-internal) bridge,
+  # kept separate from other stacks' networks.
+  footfall-egress:
+    driver: bridge
