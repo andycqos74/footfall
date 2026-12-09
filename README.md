@@ -182,7 +182,7 @@ to sign in automatically after a power cut, and turn off sleep (*Settings > Syst
 git clone https://github.com/andycqos74/footfall.git C:\footfall
 # or, without Git:
 Invoke-WebRequest https://github.com/andycqos74/footfall/archive/refs/heads/main.zip -OutFile $env:TEMP\footfall.zip
-Expand-Archive $env:TEMP\footfall.zip C:\ ; Rename-Item C:\footfall-main C:\footfall
+Expand-Archive $env:TEMP\footfall.zip C:\ ; Rename-Item C:\footfall-main footfall
 cd C:\footfall
 ```
 
